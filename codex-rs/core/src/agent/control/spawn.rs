@@ -3,6 +3,7 @@ use super::*;
 use crate::agent::role::apply_role_to_config_for_multi_agent_v2;
 use crate::config::PermissionProfileSnapshot;
 use codex_extension_api::ExtensionDataInit;
+use codex_thread_store::StoredThread;
 
 const AGENT_NAMES: &str = include_str!("../agent_names.txt");
 
@@ -121,6 +122,21 @@ async fn load_agent_model_context(
                 .items,
         )),
     }
+}
+
+fn restore_persisted_model_selection(config: &mut Config, stored_thread: &StoredThread) {
+    if let Some(model_provider) = config.model_providers.get(&stored_thread.model_provider) {
+        config
+            .model_provider_id
+            .clone_from(&stored_thread.model_provider);
+        config.model_provider.clone_from(model_provider);
+    }
+    if let Some(model) = stored_thread.model.as_ref() {
+        config.model = Some(model.clone());
+    }
+    config
+        .model_reasoning_effort
+        .clone_from(&stored_thread.reasoning_effort);
 }
 
 impl AgentControl {
@@ -268,6 +284,7 @@ impl AgentControl {
                 include_history: false,
             })
             .await?;
+        restore_persisted_model_selection(&mut config, &stored_thread);
         let stored_source = stored_thread.source.clone();
         let stored_parent_thread_id = stored_thread.parent_thread_id;
         let history = load_agent_model_context(&state, thread_id, stored_thread.history_mode)
@@ -905,7 +922,7 @@ impl AgentControl {
 
     async fn resume_single_agent_from_rollout(
         &self,
-        config: Config,
+        mut config: Config,
         thread_id: ThreadId,
         session_source: SessionSource,
     ) -> CodexResult<(ThreadId, MultiAgentVersion)> {
@@ -917,6 +934,7 @@ impl AgentControl {
                 include_history: false,
             })
             .await?;
+        restore_persisted_model_selection(&mut config, &stored_thread);
         let resumed_agent_path = stored_thread
             .agent_path
             .as_deref()

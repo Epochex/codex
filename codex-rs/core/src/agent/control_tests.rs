@@ -33,6 +33,7 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CompactedItem;
 use codex_protocol::protocol::ErrorEvent;
@@ -652,10 +653,13 @@ async fn ensure_v2_agent_loaded_reloads_registered_unloaded_agent() {
     let harness = AgentControlHarness::new_with_config(home, config).await;
     let (parent_thread_id, _parent_thread) = harness.start_paginated_thread().await;
     let agent_path = AgentPath::try_from("/root/worker").expect("agent path");
+    let mut child_config = harness.config.clone();
+    child_config.model = Some("gpt-5.4".to_string());
+    child_config.model_reasoning_effort = Some(ReasoningEffort::High);
     let spawned_agent = harness
         .control
         .spawn_agent_with_metadata(
-            harness.config.clone(),
+            child_config,
             text_input("hello child"),
             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id,
@@ -694,6 +698,8 @@ async fn ensure_v2_agent_loaded_reloads_registered_unloaded_agent() {
         .await
         .expect("child metadata should be readable");
     assert_eq!(stored_child.history_mode, ThreadHistoryMode::Paginated);
+    assert_eq!(stored_child.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(stored_child.reasoning_effort, Some(ReasoningEffort::High));
 
     assert!(
         harness
@@ -715,11 +721,18 @@ async fn ensure_v2_agent_loaded_reloads_registered_unloaded_agent() {
         .ensure_v2_agent_loaded(harness.config.clone(), spawned_agent.thread_id)
         .await
         .expect("known v2 agent should reload");
-    let _ = harness
+    let reloaded_snapshot = harness
         .manager
         .get_thread(spawned_agent.thread_id)
         .await
-        .expect("reloaded child thread should exist");
+        .expect("reloaded child thread should exist")
+        .config_snapshot()
+        .await;
+    assert_eq!(reloaded_snapshot.model, "gpt-5.4");
+    assert_eq!(
+        reloaded_snapshot.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
 
     let communication = InterAgentCommunication::new(
         AgentPath::root(),
@@ -3127,10 +3140,13 @@ async fn resume_thread_subagent_restores_stored_metadata() {
     let agent_path = AgentPath::from_string("/root/explorer".to_string())
         .expect("test agent path should be valid");
 
+    let mut child_config = harness.config.clone();
+    child_config.model = Some("gpt-5.4".to_string());
+    child_config.model_reasoning_effort = Some(ReasoningEffort::High);
     let child_thread_id = harness
         .control
         .spawn_agent(
-            harness.config.clone(),
+            child_config,
             text_input("hello child"),
             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
                 parent_thread_id,
@@ -3175,6 +3191,11 @@ async fn resume_thread_subagent_restores_stored_metadata() {
         .expect("child should initialize before shutdown");
     }
     let original_snapshot = child_thread.config_snapshot().await;
+    assert_eq!(original_snapshot.model, "gpt-5.4");
+    assert_eq!(
+        original_snapshot.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
     let original_nickname = original_snapshot
         .session_source
         .get_nickname()
@@ -3191,6 +3212,8 @@ async fn resume_thread_subagent_restores_stored_metadata() {
                 && stored_thread.agent_nickname.is_some()
                 && stored_thread.agent_role.as_deref() == Some("explorer")
                 && stored_thread.agent_path.as_deref() == Some(agent_path.as_str())
+                && stored_thread.model.as_deref() == Some("gpt-5.4")
+                && stored_thread.reasoning_effort == Some(ReasoningEffort::High)
             {
                 break;
             }
@@ -3246,6 +3269,11 @@ async fn resume_thread_subagent_restores_stored_metadata() {
     assert_eq!(resumed_agent_path, Some(agent_path));
     assert_eq!(resumed_nickname, Some(original_nickname));
     assert_eq!(resumed_role, Some("explorer".to_string()));
+    assert_eq!(resumed_snapshot.model, "gpt-5.4");
+    assert_eq!(
+        resumed_snapshot.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
 
     let _ = harness
         .control
